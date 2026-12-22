@@ -175,6 +175,10 @@ openvt -c 1 -f -s -w
 
 This is the startup mode validated on the reference physical console.
 
+## Updating
+
+See [Updating TouchRack](docs/UPDATING.md) for verified source selection, backup, update, health checks and rollback.
+
 ## Configuration
 
 `config.yaml` is optional. Lookup order is:
