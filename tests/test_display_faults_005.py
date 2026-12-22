@@ -98,20 +98,72 @@ def test_polling_pause_and_resume():
         refresh.assert_called_once()
 
 
-def test_r04_characterization(capsys):
-    """A characterization, NOT a nonblocking acceptance gate."""
+def test_r04_nonblocking_dispatch():
+    """The actual app dispatchers remain responsive while blank I/O is stalled."""
+    from homelab_console.display_worker import DisplayWorker
+    from time import monotonic as clock
+
     app = HomelabConsole(touch_enabled=False)
-    app._last_touch_activity = 0
+    app._last_touch_activity = clock() - 90
+    app._last_scheduled_refresh = clock()
+    entered, release, drained = Event(), Event(), Event()
+    calls, posts = [], []
     caller = get_ident()
-    observed = []
+
+    class Loop:
+        def call_soon_threadsafe(self, callback, **kwargs):
+            posts.append(callback)
 
     def blank(**kwargs):
-        available = app._touch_state_lock.acquire(blocking=False)
-        if available:
-            app._touch_state_lock.release()
-        observed.append((get_ident() == caller, not available))
+        assert get_ident() != caller
+        calls.append("blank-start")
+        entered.set()
+        assert release.wait(5)
+        calls.append("blank-end")
 
-    with patch('homelab_console.app.monotonic', return_value=75), patch('homelab_console.app.query_console_state', return_value=ConsoleState.ACTIVE), patch('homelab_console.app.force_screen_blank', side_effect=blank), patch('homelab_console.app.operational_event'):
-        app._screen_blank_tick()
-    assert observed == [(True, True)], 'Implementation changed: reassess R04 characterization'
-    print('R04_CHARACTERIZATION=SYNC_CALL_WITH_STATE_LOCK_HELD')
+    def input_and_ui():
+        app._refresh_scheduler_tick()
+        app._wake_display_from_thread()
+        app._receive_touch_from_thread(None)
+        # A second gesture begun before wake completes must also be discarded.
+        app._wake_display_from_thread()
+        app._receive_touch_from_thread(None)
+        assert worker.submit_input(drained.set)
+
+    worker = DisplayWorker()
+    app._display_worker = worker
+    app._display_loop = Loop()
+    try:
+        with patch('homelab_console.app.query_console_state', return_value=ConsoleState.ACTIVE), patch('homelab_console.app.force_screen_blank', side_effect=blank), patch('homelab_console.app.wake_screen', side_effect=lambda **kw: calls.append('wake')), patch('homelab_console.app.operational_event'), patch.object(app, '_refresh_active_capabilities') as refresh, patch.object(app, '_show_touch_diagnostic') as hit, patch.object(app, '_resume_refresh_after_wake') as resume:
+            app._screen_blank_tick()
+            assert entered.wait(5)
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                future = pool.submit(input_and_ui)
+                try:
+                    future.result(timeout=2)
+                    assert calls == ['blank-start']
+                finally:
+                    release.set()
+            assert drained.wait(5)
+            assert calls == ['blank-start', 'blank-end', 'wake']
+            assert not app._display_blanked
+            assert not app._discard_next_tap
+            assert len(posts) == 1
+            posts.pop(0)()
+            resume.assert_called_once()
+            hit.assert_not_called()
+            refresh.assert_not_called()
+            # A new gesture after completion is allowed to reach hit-testing.
+            drained.clear()
+            app._wake_display_from_thread()
+            app._receive_touch_from_thread(None)
+            assert worker.submit_input(drained.set)
+            assert drained.wait(5)
+            assert len(posts) == 1
+            posts.pop(0)()
+            hit.assert_called_once_with(None)
+    finally:
+        release.set()
+        app._display_closing = True
+        worker.request_stop()
+        assert worker.join(5)

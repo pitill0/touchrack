@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextvars import Context, copy_context
 
 from datetime import UTC, datetime
 from time import monotonic
@@ -72,6 +73,7 @@ from homelab_console.services import (
     TcpServiceProvider,
 )
 from homelab_console.operational_log import event as operational_event, error_context
+from homelab_console.display_worker import DisplayWorker
 from homelab_console.screen_blank import (
     ConsoleState,
     query_console_state,
@@ -168,6 +170,14 @@ class HomelabConsole(App[None]):
         self._console_state_unknown = False
         self._display_config_pending = False
         self._display_config_retry_at = float("-inf")
+        self._display_worker: DisplayWorker | None = None
+        self._display_loop: asyncio.AbstractEventLoop | None = None
+        self._display_context: Context | None = None
+        self._display_closing = False
+        # Written only by the evdev producer; a rejected down cannot activate a tap.
+        self._display_touch_accepted = True
+        self._display_touch_started_at: float | None = None
+        self._display_last_wake_completed = float("-inf")
 
     @property
     def active_node(self) -> NodeRuntime:
@@ -237,7 +247,8 @@ class HomelabConsole(App[None]):
         self._apply_layout_profile()
         self._update_refresh_controls()
         self._update_screen_blank_controls()
-        self._apply_screen_blank_setting()
+        self._start_display_worker()
+        self._request_display_configuration()
         self._start_touch_reader()
 
     def _initial_refresh(self) -> None:
@@ -260,6 +271,9 @@ class HomelabConsole(App[None]):
         self._update_screen_blank_controls()
 
     async def on_unmount(self) -> None:
+        self._display_closing = True
+        if self._display_worker is not None:
+            self._display_worker.request_stop()
         operational_event("app.stop")
         if self.touch_reader is not None:
             self.touch_reader.stop()
@@ -296,9 +310,10 @@ class HomelabConsole(App[None]):
 
         if (
             managers or hosts or containers or storages
-            or smart_providers or remote_smart_providers
+            or smart_providers or remote_smart_providers or self._display_worker is not None
         ):
             results = await asyncio.gather(
+                self._join_display_worker(),
                 *(manager.shutdown() for manager in managers),
                 *(host.shutdown() for host in hosts.values()),
                 *(provider.shutdown() for provider in containers.values()),
@@ -311,6 +326,61 @@ class HomelabConsole(App[None]):
             for result in results:
                 if isinstance(result, BaseException):
                     raise result
+
+    def _start_display_worker(self) -> None:
+        self._display_loop = asyncio.get_running_loop()
+        self._display_context = copy_context()
+        self._display_worker = DisplayWorker()
+
+    async def _join_display_worker(self) -> None:
+        worker = self._display_worker
+        if worker is not None:
+            if not await asyncio.to_thread(worker.join, 7.0):
+                operational_event("display.worker_shutdown_timeout", level="error")
+
+    def _post_display_ui(self, callback, *args) -> None:
+        """Schedule UI work without making the display worker wait for Textual."""
+        if self._display_closing:
+            return
+        loop = self._display_loop
+        if loop is None:
+            # Direct, unmounted calls remain useful for diagnostics and unit tests.
+            self.call_from_thread(callback, *args)
+            return
+
+        def deliver() -> None:
+            if not self._display_closing:
+                callback(*args)
+
+        try:
+            context = self._display_context
+            if context is None:
+                loop.call_soon_threadsafe(deliver)
+            else:
+                loop.call_soon_threadsafe(deliver, context=context.copy())
+        except RuntimeError as exc:
+            if not self._display_closing:
+                operational_event(f"display.ui_dispatch_failed {error_context(exc)}",
+                                  level="error", throttle=60)
+
+    def _display_controls_changed(self) -> None:
+        if self._display_loop is None:
+            self._update_screen_blank_controls()
+        else:
+            self._post_display_ui(self._update_screen_blank_controls)
+
+    def _request_display_configuration(self) -> None:
+        if self._display_closing:
+            return
+        worker = self._display_worker
+        if worker is None:
+            self._configure_display_and_notify()
+        else:
+            worker.request_configuration(self._configure_display_and_notify)
+
+    def _configure_display_and_notify(self) -> None:
+        self._apply_screen_blank_setting()
+        self._display_controls_changed()
 
     def _start_touch_reader(self) -> None:
         diagnostic = self.query_one("#touch-diagnostic", Static)
@@ -331,10 +401,24 @@ class HomelabConsole(App[None]):
             operational_event("touch.start_failed", level="error")
 
     def _wake_display_from_thread(self) -> None:
-        """Serialize real touch wake with idle blanking; consume first touch."""
+        """The evdev producer submits a down event without waiting for console I/O."""
+        if self._display_closing:
+            self._display_touch_accepted = False
+            return
+        worker = self._display_worker
+        if worker is None:
+            self._process_display_touch_down()
+        else:
+            self._display_touch_started_at = monotonic()
+            self._display_touch_accepted = worker.submit_input(self._process_display_touch_down)
+
+    def _process_display_touch_down(self) -> None:
+        """Run on the display owner; consume the first gesture after blanking."""
         with self._touch_state_lock:
             state = query_console_state(tty_path=self.screen_tty)
             self._last_touch_activity = monotonic()
+            # A moved/cancelled previous gesture may never emit a release tap.
+            self._discard_next_tap = False
             if state is ConsoleState.INACTIVE:
                 self._discard_next_tap = True
                 return
@@ -350,8 +434,9 @@ class HomelabConsole(App[None]):
                 return
             self._display_blanked = False
             self._display_retry_at = float("-inf")
+            self._display_last_wake_completed = monotonic()
         operational_event("display.wake reason=touch")
-        self.call_from_thread(self._resume_refresh_after_wake)
+        self._post_display_ui(self._resume_refresh_after_wake)
 
     def _resume_refresh_after_wake(self) -> None:
         """Refresh once after sleep without replaying missed intervals."""
@@ -359,14 +444,27 @@ class HomelabConsole(App[None]):
         self._refresh_active_capabilities()
 
     def _receive_touch_from_thread(self, tap: TouchTap) -> None:
+        if self._display_closing:
+            return
+        worker = self._display_worker
+        if worker is None:
+            self._process_display_tap(tap)
+        elif self._display_touch_accepted:
+            started = self._display_touch_started_at
+            worker.submit_input(lambda: self._process_display_tap(tap, started_at=started))
+
+    def _process_display_tap(self, tap: TouchTap, *, started_at: float | None = None) -> None:
         with self._touch_state_lock:
-            discard = self._discard_next_tap
+            discard = (
+                self._discard_next_tap or self._display_blanked
+                or (started_at is not None and started_at <= self._display_last_wake_completed)
+            )
             self._discard_next_tap = False
             self._last_touch_activity = monotonic()
         if discard:
             return
         # Marshal all Textual access back to the application thread.
-        self.call_from_thread(self._show_touch_diagnostic, tap)
+        self._post_display_ui(self._show_touch_diagnostic, tap)
 
     def _show_touch_diagnostic(self, tap: TouchTap) -> None:
         col = map_axis(tap.raw_x, 0, 4096, max(1, self.size.width))
@@ -490,21 +588,29 @@ class HomelabConsole(App[None]):
 
     def _refresh_scheduler_tick(self) -> None:
         now = monotonic()
-        with self._touch_state_lock:
-            if self._display_blanked:
-                return
+        # Read the published boolean without waiting for the display owner's I/O.
+        if self._display_blanked:
+            return
         if now - self._last_scheduled_refresh < self.refresh_seconds:
             return
         self._last_scheduled_refresh = now
         self._refresh_active_capabilities()
 
     def _screen_blank_tick(self) -> None:
-        """Drive display sleep from a dedicated app-level timer."""
+        """Coalesce timer requests; the event loop never performs console I/O."""
+        if self._display_closing:
+            return
+        worker = self._display_worker
+        if worker is None:
+            self._run_display_tick()
+        else:
+            worker.request_tick(self._run_display_tick)
+
+    def _run_display_tick(self) -> None:
         current = monotonic()
         if self._display_config_pending:
             if current >= self._display_config_retry_at:
-                self._apply_screen_blank_setting()
-                self._update_screen_blank_controls()
+                self._configure_display_and_notify()
             if self._display_config_pending:
                 return
         self._update_display_blank_state(current)
@@ -527,9 +633,17 @@ class HomelabConsole(App[None]):
 
 
     def cycle_screen_blank(self) -> None:
+        if self._display_closing:
+            return
         values = tuple(option.minutes for option in SCREEN_BLANK_OPTIONS)
         current_index = values.index(self.screen_blank_minutes)
         self.screen_blank_minutes = values[(current_index + 1) % len(values)]
+        if self._display_worker is not None:
+            # The selection changes immediately; the owner applies the latest
+            # native-console configuration after any in-flight operation.
+            self._request_display_configuration()
+            self._update_screen_blank_controls()
+            return
         with self._touch_state_lock:
             self._last_touch_activity = monotonic()
             self._discard_next_tap = False
@@ -550,7 +664,9 @@ class HomelabConsole(App[None]):
                 wake_screen(tty_path=self.screen_tty)
                 self._display_blanked = False
                 self._last_touch_activity = monotonic()
-                self._discard_next_tap = False
+                self._display_last_wake_completed = self._last_touch_activity
+                # Preserve a first-touch guard until its release/new down, even
+                # if a configuration request runs between the two input events.
                 self._display_retry_at = float("-inf")
                 self.screen_blank_error = None
                 self._display_config_pending = False
@@ -606,7 +722,7 @@ class HomelabConsole(App[None]):
                 self.screen_blank_error = None
                 operational_event("display.blanked reason=external_wake" if external_wake else "display.blanked reason=idle", throttle=10)
         if update_controls:
-            self._update_screen_blank_controls()
+            self._display_controls_changed()
 
     def _update_screen_blank_controls(self) -> None:
         compact = self.screen.has_class("compact-touch")
