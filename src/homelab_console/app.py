@@ -71,7 +71,10 @@ from homelab_console.services import (
     SystemdServiceProvider,
     TcpServiceProvider,
 )
+from homelab_console.operational_log import event as operational_event
 from homelab_console.screen_blank import (
+    ConsoleState,
+    query_console_state,
     SCREEN_BLANK_OPTIONS,
     apply_screen_blank,
     force_screen_blank,
@@ -161,6 +164,8 @@ class HomelabConsole(App[None]):
         self._last_touch_activity = monotonic()
         self._discard_next_tap = False
         self._display_blanked = False
+        self._display_retry_at = float("-inf")
+        self._console_state_unknown = False
 
     @property
     def active_node(self) -> NodeRuntime:
@@ -218,6 +223,7 @@ class HomelabConsole(App[None]):
         # compose/mount/refresh cycle. StorageView now has nested composed
         # controls, and starting a worker directly from App.on_mount can race
         # those children being attached to the DOM.
+        operational_event(f"app.start version={__version__}")
         self.call_after_refresh(self._initial_refresh)
         self._last_scheduled_refresh = monotonic()
         # Keep display sleep independent from data refresh / modal screens.
@@ -252,6 +258,7 @@ class HomelabConsole(App[None]):
         self._update_screen_blank_controls()
 
     async def on_unmount(self) -> None:
+        operational_event("app.stop")
         if self.touch_reader is not None:
             self.touch_reader.stop()
 
@@ -316,30 +323,32 @@ class HomelabConsole(App[None]):
         )
         if self.touch_reader.start():
             diagnostic.update("TOUCH: listening")
+            operational_event("touch.listening")
         else:
             diagnostic.update(f"TOUCH: {self.touch_reader.error}")
+            operational_event("touch.start_failed", level="error")
 
     def _wake_display_from_thread(self) -> None:
-        """Wake tty1 and consume the first touch when the app blanked it.
-
-        The kernel's virtual-console blank timer does not expose a reliable
-        blanked/not-blanked state to us. The app therefore owns the idle timer:
-        when it forces the screen blank it records that state, and the next
-        BTN_TOUCH wakes the display and is discarded before hit-testing.
-        """
+        """Serialize real touch wake with idle blanking; consume first touch."""
         with self._touch_state_lock:
-            was_blanked = self._display_blanked
+            state = query_console_state(tty_path=self.screen_tty)
             self._last_touch_activity = monotonic()
-            if was_blanked:
+            if state is ConsoleState.INACTIVE:
                 self._discard_next_tap = True
-                self._display_blanked = False
-        if not was_blanked:
-            return
-        try:
-            wake_screen(tty_path=self.screen_tty)
-        except (OSError, RuntimeError, subprocess.SubprocessError):
-            # The wake gesture must still be consumed if setterm fails.
-            pass
+                return
+            was_blanked = self._display_blanked or state is ConsoleState.BLANKED
+            if not was_blanked:
+                return
+            self._discard_next_tap = True
+            self._display_blanked = True
+            try:
+                wake_screen(tty_path=self.screen_tty)
+            except (OSError, RuntimeError, subprocess.SubprocessError):
+                operational_event("display.wake_failed", level="error", throttle=60)
+                return
+            self._display_blanked = False
+            self._display_retry_at = float("-inf")
+        operational_event("display.wake reason=touch")
         self.call_from_thread(self._resume_refresh_after_wake)
 
     def _resume_refresh_after_wake(self) -> None:
@@ -521,38 +530,64 @@ class HomelabConsole(App[None]):
 
     def _apply_screen_blank_setting(self) -> None:
         """Disable autonomous VC blanking; the app owns the idle/wake state."""
-        try:
-            apply_screen_blank(0, tty_path=self.screen_tty)
-            wake_screen(tty_path=self.screen_tty)
-            with self._touch_state_lock:
+        with self._touch_state_lock:
+            if query_console_state(tty_path=self.screen_tty) is ConsoleState.INACTIVE:
+                operational_event("display.configure_deferred inactive_vt", level="warning", throttle=60)
+                return
+            try:
+                apply_screen_blank(0, tty_path=self.screen_tty)
+                wake_screen(tty_path=self.screen_tty)
                 self._display_blanked = False
                 self._last_touch_activity = monotonic()
                 self._discard_next_tap = False
-            self.screen_blank_error = None
-        except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
-            self.screen_blank_error = str(exc)
+                self._display_retry_at = float("-inf")
+                self.screen_blank_error = None
+                operational_event(f"display.sleep_configured timeout_seconds={self.screen_blank_minutes * 60}")
+            except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+                self.screen_blank_error = str(exc)
+                operational_event("display.configure_failed", level="error", throttle=60)
 
     def _update_display_blank_state(self, now: float | None = None) -> None:
-        """Blank once after the configured period of touch inactivity."""
+        """Reconcile kernel blanking with idle policy, without waking on polling."""
         if self.screen_blank_minutes <= 0:
             return
         current = monotonic() if now is None else now
         timeout_seconds = self.screen_blank_minutes * 60
+        update_controls = False
         with self._touch_state_lock:
-            should_blank = (
-                not self._display_blanked
-                and current - self._last_touch_activity >= timeout_seconds
-            )
-            if should_blank:
+            state = query_console_state(tty_path=self.screen_tty)
+            if state is ConsoleState.INACTIVE:
+                return
+            unknown = state is ConsoleState.UNKNOWN
+            if unknown != self._console_state_unknown:
+                operational_event("display.query_unavailable" if unknown else "display.query_recovered",
+                                  level="warning" if unknown else "info", throttle=60)
+                self._console_state_unknown = unknown
+            if state is ConsoleState.BLANKED:
                 self._display_blanked = True
-        if not should_blank:
-            return
-        try:
-            force_screen_blank(tty_path=self.screen_tty)
-        except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
-            with self._touch_state_lock:
-                self._display_blanked = False
-            self.screen_blank_error = str(exc)
+                return
+            external_wake = self._display_blanked and state is ConsoleState.ACTIVE
+            idle = current - self._last_touch_activity >= timeout_seconds
+            if not idle or current < self._display_retry_at:
+                return
+            if self._display_blanked and not external_wake:
+                return
+            if external_wake:
+                operational_event("display.state_mismatch expected=blanked actual=active", level="warning", throttle=60)
+            try:
+                force_screen_blank(tty_path=self.screen_tty)
+            except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+                self._display_retry_at = current + 10
+                self.screen_blank_error = str(exc)
+                update_controls = True
+                operational_event("display.blank_failed", level="error", throttle=60)
+            else:
+                self._display_blanked = True
+                self._display_retry_at = float("-inf")
+                update_controls = self.screen_blank_error is not None
+                self.screen_blank_error = None
+                operational_event("display.blanked reason=external_wake" if external_wake else "display.blanked reason=idle", throttle=10)
+        if update_controls:
             self._update_screen_blank_controls()
 
     def _update_screen_blank_controls(self) -> None:
@@ -610,6 +645,7 @@ class HomelabConsole(App[None]):
         try:
             snapshot = await runtime.host.collect()
         except Exception as exc:
+            operational_event("provider.host.unexpected_error", level="error", throttle=60)
             # An unexpected host collection error must not leave the node online.
             if (
                 self.active_node_id == runtime.node.id
@@ -650,6 +686,7 @@ class HomelabConsole(App[None]):
         try:
             snapshot = await runtime.containers.collect()
         except Exception as exc:
+            operational_event("provider.containers.unexpected_error", level="error", throttle=60)
             if (
                 self.active_node_id == runtime.node.id
                 and self._refresh_tokens["containers"] is refresh_token
@@ -687,6 +724,7 @@ class HomelabConsole(App[None]):
         try:
             snapshot = await runtime.storage.collect()
         except Exception as exc:
+            operational_event("provider.storage.unexpected_error", level="error", throttle=60)
             if (
                 self.active_node_id == runtime.node.id
                 and self._refresh_tokens["storage"] is refresh_token
@@ -734,6 +772,7 @@ class HomelabConsole(App[None]):
         try:
             snapshot = await manager.collect()
         except Exception as exc:
+            operational_event("provider.services.unexpected_error", level="error", throttle=60)
             if (
                 self.active_node_id == runtime.node.id
                 and self._refresh_tokens["services"] is refresh_token
@@ -895,5 +934,7 @@ def main() -> None:
                     sys.stdout.write("\x1b[?25h\x1b[0m\x1b[2J\x1b[H")
                     sys.stdout.flush()
     except AlreadyRunningError as exc:
-        print(f"ERROR: {exc}", file=sys.stderr)
+        operational_event("app.already_running", level="error")
+        if not sys.stderr.isatty():
+            print(f"ERROR: {exc}", file=sys.stderr)
         raise SystemExit(2) from None
