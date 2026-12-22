@@ -71,7 +71,7 @@ from homelab_console.services import (
     SystemdServiceProvider,
     TcpServiceProvider,
 )
-from homelab_console.operational_log import event as operational_event
+from homelab_console.operational_log import event as operational_event, error_context
 from homelab_console.screen_blank import (
     ConsoleState,
     query_console_state,
@@ -166,6 +166,8 @@ class HomelabConsole(App[None]):
         self._display_blanked = False
         self._display_retry_at = float("-inf")
         self._console_state_unknown = False
+        self._display_config_pending = False
+        self._display_config_retry_at = float("-inf")
 
     @property
     def active_node(self) -> NodeRuntime:
@@ -343,8 +345,8 @@ class HomelabConsole(App[None]):
             self._display_blanked = True
             try:
                 wake_screen(tty_path=self.screen_tty)
-            except (OSError, RuntimeError, subprocess.SubprocessError):
-                operational_event("display.wake_failed", level="error", throttle=60)
+            except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+                operational_event(f"display.wake_failed {error_context(exc)}", level="error", throttle=60, key="display.wake_failed")
                 return
             self._display_blanked = False
             self._display_retry_at = float("-inf")
@@ -498,7 +500,14 @@ class HomelabConsole(App[None]):
 
     def _screen_blank_tick(self) -> None:
         """Drive display sleep from a dedicated app-level timer."""
-        self._update_display_blank_state(monotonic())
+        current = monotonic()
+        if self._display_config_pending:
+            if current >= self._display_config_retry_at:
+                self._apply_screen_blank_setting()
+                self._update_screen_blank_controls()
+            if self._display_config_pending:
+                return
+        self._update_display_blank_state(current)
 
     def cycle_refresh_interval(self) -> None:
         self.refresh_seconds = next_refresh_interval(self.refresh_seconds)
@@ -532,6 +541,8 @@ class HomelabConsole(App[None]):
         """Disable autonomous VC blanking; the app owns the idle/wake state."""
         with self._touch_state_lock:
             if query_console_state(tty_path=self.screen_tty) is ConsoleState.INACTIVE:
+                self._display_config_pending = True
+                self._display_config_retry_at = monotonic() + 10
                 operational_event("display.configure_deferred inactive_vt", level="warning", throttle=60)
                 return
             try:
@@ -542,10 +553,13 @@ class HomelabConsole(App[None]):
                 self._discard_next_tap = False
                 self._display_retry_at = float("-inf")
                 self.screen_blank_error = None
+                self._display_config_pending = False
                 operational_event(f"display.sleep_configured timeout_seconds={self.screen_blank_minutes * 60}")
             except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
                 self.screen_blank_error = str(exc)
-                operational_event("display.configure_failed", level="error", throttle=60)
+                self._display_config_pending = True
+                self._display_config_retry_at = monotonic() + 10
+                operational_event(f"display.configure_failed {error_context(exc)}", level="error", throttle=60, key="display.configure_failed")
 
     def _update_display_blank_state(self, now: float | None = None) -> None:
         """Reconcile kernel blanking with idle policy, without waking on polling."""
@@ -567,6 +581,10 @@ class HomelabConsole(App[None]):
                 self._display_blanked = True
                 return
             external_wake = self._display_blanked and state is ConsoleState.ACTIVE
+            if external_wake:
+                # The kernel is authoritative when the query succeeds. Do not
+                # suspend polling indefinitely if the next blank command fails.
+                self._display_blanked = False
             idle = current - self._last_touch_activity >= timeout_seconds
             if not idle or current < self._display_retry_at:
                 return
@@ -580,7 +598,7 @@ class HomelabConsole(App[None]):
                 self._display_retry_at = current + 10
                 self.screen_blank_error = str(exc)
                 update_controls = True
-                operational_event("display.blank_failed", level="error", throttle=60)
+                operational_event(f"display.blank_failed {error_context(exc)}", level="error", throttle=60, key="display.blank_failed")
             else:
                 self._display_blanked = True
                 self._display_retry_at = float("-inf")
@@ -645,7 +663,7 @@ class HomelabConsole(App[None]):
         try:
             snapshot = await runtime.host.collect()
         except Exception as exc:
-            operational_event("provider.host.unexpected_error", level="error", throttle=60)
+            operational_event(f"provider.host.unexpected_error {error_context(exc)}", level="error", throttle=60, key="provider.host.unexpected_error")
             # An unexpected host collection error must not leave the node online.
             if (
                 self.active_node_id == runtime.node.id
@@ -686,7 +704,7 @@ class HomelabConsole(App[None]):
         try:
             snapshot = await runtime.containers.collect()
         except Exception as exc:
-            operational_event("provider.containers.unexpected_error", level="error", throttle=60)
+            operational_event(f"provider.containers.unexpected_error {error_context(exc)}", level="error", throttle=60, key="provider.containers.unexpected_error")
             if (
                 self.active_node_id == runtime.node.id
                 and self._refresh_tokens["containers"] is refresh_token
@@ -724,7 +742,7 @@ class HomelabConsole(App[None]):
         try:
             snapshot = await runtime.storage.collect()
         except Exception as exc:
-            operational_event("provider.storage.unexpected_error", level="error", throttle=60)
+            operational_event(f"provider.storage.unexpected_error {error_context(exc)}", level="error", throttle=60, key="provider.storage.unexpected_error")
             if (
                 self.active_node_id == runtime.node.id
                 and self._refresh_tokens["storage"] is refresh_token
@@ -772,7 +790,7 @@ class HomelabConsole(App[None]):
         try:
             snapshot = await manager.collect()
         except Exception as exc:
-            operational_event("provider.services.unexpected_error", level="error", throttle=60)
+            operational_event(f"provider.services.unexpected_error {error_context(exc)}", level="error", throttle=60, key="provider.services.unexpected_error")
             if (
                 self.active_node_id == runtime.node.id
                 and self._refresh_tokens["services"] is refresh_token
@@ -938,3 +956,8 @@ def main() -> None:
         if not sys.stderr.isatty():
             print(f"ERROR: {exc}", file=sys.stderr)
         raise SystemExit(2) from None
+    except Exception as exc:
+        operational_event(f"app.fatal {error_context(exc)}", level="error")
+        if not sys.stderr.isatty():
+            raise
+        raise SystemExit(1) from None
