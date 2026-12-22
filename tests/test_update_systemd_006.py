@@ -92,3 +92,10 @@ if rollback; then exit 99; fi
 ''', 'test', str(SCRIPT), str(tmp_path)], capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
     assert 'CONFIG_REVIEW_REQUIRED=YES' in result.stdout
+
+
+def test_rc_version_transition_syntax():
+    predicate = next(line.strip().split(" || ", 1)[0] for line in SCRIPT.read_text().splitlines() if "INVALID_VERSION_TRANSITION" in line)
+    for before, target, expected in [("5.0.1", "5.0.2rc1", 0), ("5.0.2rc1", "5.0.2", 0), ("5.0.2rc1", "5.0.2rc1", 1), ("5.0.1", "5.0.2rc0", 1), ("5.0.1", "5.0.2rc1;bad", 1)]:
+        result = subprocess.run(["bash", "-c", 'target=$2; ' + predicate, "test", before, target])
+        assert result.returncode == expected

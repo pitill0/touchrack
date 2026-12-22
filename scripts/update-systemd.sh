@@ -64,7 +64,7 @@ main() {
   [[ $# == 2 ]] || { echo "Usage: sudo $0 EXPECTED_INSTALLED_VERSION TARGET_VERSION" >&2; return 2; }
   [[ $EUID == 0 ]] || { echo ROOT_REQUIRED; return 2; }
   local target=$2 source_version
-  [[ $1 =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && $target =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && $1 != "$target" ]] || { echo INVALID_VERSION_TRANSITION; return 2; }
+  [[ $1 =~ ^[0-9]+\.[0-9]+\.[0-9]+(rc[1-9][0-9]*)?$ && $target =~ ^[0-9]+\.[0-9]+\.[0-9]+(rc[1-9][0-9]*)?$ && $1 != "$target" ]] || { echo INVALID_VERSION_TRANSITION; return 2; }
   source_version=$(python3 -c 'import sys,tomllib; print(tomllib.load(open(sys.argv[1],"rb"))["project"]["version"])' "$source_dir/pyproject.toml")
   [[ $source_version == "$target" ]] || { echo SOURCE_VERSION_MISMATCH; return 2; }
   exec 9>/run/lock/touchrack-update.lock
