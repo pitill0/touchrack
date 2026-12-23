@@ -2,6 +2,24 @@
 
 All notable changes to TouchRack are documented here.
 
+## [5.0.2] - 2026-12-23
+
+### Fixed
+- Reconcile Linux virtual-console blanking state with the application state and recover from external wakes without requiring touch input.
+- Recover polling and sleep configuration after transient console-operation failures or VT changes.
+- Serialize display operations in a dedicated worker to avoid blocking the UI and touch-event producers.
+- Request a full screen repaint on wake to recover from external console writes.
+
+### Added
+- Operational syslog events for display state, recovery, startup and node connectivity, with bounded rate limiting and sanitized error context.
+- Transactional systemd update helper and update/rollback documentation.
+- Regression and fault-injection coverage for display recovery, worker concurrency, logging and updates.
+
+### Validation and known limitations
+- 421 local tests passed for the release candidate. On the reference Linux host, RC1 completed a 19.85-hour soak without unexpected restarts and recovered an induced external wake in 0.923 s (observed sampling interval).
+- RC2 restored all five deliberately corrupted console regions after two wake cycles. External writes can remain visible while the display is active; the repaint does not prevent kernel or other external console output. A simple A/B marker test did not distinguish RC1 from RC2.
+- Controlled service restart and two real updates succeeded. Automatic rollback was tested with simulated failures, not an induced failure on the reference host. Internal worker shutdown was not independently confirmed in the journal.
+
 ## [5.0.0] - 2026-08-26
 
 ### Added

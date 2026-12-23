@@ -84,3 +84,14 @@ never use a moving branch. Treat a successful candidate deployment as a
 separate gate from publication, and retain the prior release backup until
 physical validation and the soak test pass. If validation fails, restore the
 previous runtime and unit following the rollback procedure above.
+
+## Console integrity
+
+TouchRack reconciles the Linux VT blanking state and requests a complete
+screen repaint after a successful touch wake. External kernel or system
+messages may still overwrite portions of the active console. Allow the
+screen to sleep and wake it again to recover the display. This is a
+mitigation, not exclusive ownership of kernel console output. TouchRack
+does not change global kernel printk or systemd logging policy. If the
+problem persists, inspect `journalctl -k -b` and `journalctl -t touchrack -b`
+locally and redact sensitive information before sharing diagnostics.
