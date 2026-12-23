@@ -31,5 +31,8 @@ flowchart LR
 
     CP --> ENGINE
 
-    APP --> BLANK["Screen blank / wake guard"]
-    BLANK --> VC["setterm<br/>virtual console"]
+    APP --> DW["Display worker<br/>serialized operations"]
+    DW --> BLANK["Console blank / wake / state query"]
+    BLANK --> VC["Linux VT<br/>setterm + ioctl"]
+    APP --> LOG["Operational logging"]
+    LOG --> JOURNAL["syslog / journald"]
