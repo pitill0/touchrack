@@ -439,7 +439,12 @@ class HomelabConsole(App[None]):
         self._post_display_ui(self._resume_refresh_after_wake)
 
     def _resume_refresh_after_wake(self) -> None:
-        """Refresh once after sleep without replaying missed intervals."""
+        """Repaint after sleep and refresh data without replaying missed intervals."""
+        # The display worker dispatches this callback onto Textual's event loop.
+        # Request a full layout/repaint, not just changed provider widgets:
+        # external console writers can alter cells without changing widget state.
+        if self._display_loop is not None and not self._display_closing:
+            self.refresh(repaint=True, layout=True)
         self._last_scheduled_refresh = monotonic()
         self._refresh_active_capabilities()
 
