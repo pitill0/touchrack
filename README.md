@@ -1,406 +1,197 @@
 # TouchRack
 
-**A touch-first, multi-node homelab console for physical Linux TTY displays.**
+[![tests](https://github.com/pitill0/touchrack/actions/workflows/tests.yml/badge.svg)](https://github.com/pitill0/touchrack/actions/workflows/tests.yml)
+![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
-It is designed for small directly attached displays — the reference setup is a
-7-inch 1024×600 panel running as a **64×18 virtual console** — with no X11,
-Wayland, browser or desktop environment required.
+**A touch-first, multi-node homelab console for physical Linux displays.**
 
-The application is built with [Textual](https://textual.textualize.io/) and
-reads the touchscreen directly through Linux `evdev`.
+TouchRack turns a small touchscreen attached to a Linux box into a glanceable
+status panel for your homelab: host health, curated services, storage and
+containers, for the local machine and for remote SBCs over SSH. It runs
+with [Textual](https://textual.textualize.io/) directly on a Linux virtual console (`/dev/tty1`) — no X11, Wayland, browser
+or desktop environment.
 
-> Current release: **v5.0.2**. Read-only by design.
+> Current release: **v5.0.2**. Monitoring only by design: no controls that
+> start, stop or reconfigure monitored systems.
 
 <p align="center">
   <img
-    src="docs/images/touchrack-showcase.png"
-    alt="TouchRack running on a physical 64x18 Linux TTY touchscreen"
+    src="docs/images/touchrack-showcase.webp"
+    alt="TouchRack running on a 7-inch touchscreen as a 64x18 Linux console"
     width="100%"
   />
 </p>
 
-## What it shows
+## Features
 
-- **Multiple nodes** — monitor the local TouchRack host and remote Linux SBCs
-  from the same touch-first interface, with a selector paged specifically for
-  the 64×18 physical console.
-- **Host** — CPU, memory, disk and temperature at a glance.
-- **Services** — curated checks from containers, systemd, CRUX, HTTP or TCP,
-  paged at up to 12 services per screen on the reference 64×18 layout.
-  HTTP or TCP, scoped to the selected node and paged at up to 12 services per
-  screen on the reference layout.
-- **Storage** — filesystem capacity plus optional SMART disk health and detail.
-- **Containers** — Podman/Docker summary, resource hotspots and container detail
-  for local or remote nodes.
-- **Diagnostics** — runtime display, touch, engine, services, config and sleep
-  state, plus the active node, transport, connectivity and container access mode.
-- **Resilient remote state** — per-node connectivity (`UP`, `DOWN` or `--`),
-  explicit `STALE` snapshots after transport failures and a shared SSH circuit
-  breaker that suppresses redundant retries while a node is unavailable.
-- **Touch wake guard** — the first touch wakes a blanked display without activating
-  the control underneath it; automatic collection is paused while the physical
-  display is blanked and resumes with one fresh active-node refresh.
+Host · Services · Storage · Containers · Diagnostics
 
-The UI automatically switches to the dedicated `compact-touch` layout on small
-terminals such as the reference **64×18** console.
+- **Host** — CPU, load, memory, disk, temperature and uptime at a glance.
+- **Services** — a curated dashboard of the checks you care about: containers,
+  systemd units, CRUX rc.d scripts, HTTP endpoints and TCP ports, up to 12 services per screen on the reference layout.
+- **Storage** — filesystem capacity plus optional SMART health and detail.
+- **Containers** — Podman/Docker summary, resource hotspots and per-container
+  detail.
+- **Multiple nodes** — monitor the TouchRack host and remote Linux SBCs from
+  the same screen. Remote nodes need no agent, only SSH.
+- **Resilient remote state** — per-node `UP` / `DOWN` / `--` connectivity,
+  last good data kept and marked `STALE` when a node drops, and a shared SSH
+  circuit breaker so an offline node is not hammered with retries.
+- **Display sleep with a wake guard** — the screen blanks after inactivity;
+  the first touch only wakes it (it never presses the button underneath), and
+  data collection pauses while the screen is off.
+- **Diagnostics** — display, touch, container engine, services, config and
+  node state, available from the `≡` menu.
 
-Remote SBCs do not need a TouchRack agent. HOST, STORAGE and CONTAINERS use
-portable Linux interfaces and fixed read-only commands over the same hardened
-OpenSSH transport used by node-scoped service providers. Optional narrowly
-privileged helpers extend this model to SMART data and root-owned containers
-without granting general `sudo`, Docker-group membership or arbitrary engine
-access.
+## Hardware
+
+The reference setup uses a 7-inch 1024×600 panel and a 64×18 Linux console.
+Touch auto-detection is currently limited to the WCH `1a86:e5e3` controller.
+See [Hardware and compatibility](docs/HARDWARE.md) before choosing a panel.
 
 ## Requirements
 
-TouchRack itself requires:
+- Linux with virtual consoles (`/dev/ttyN`) and systemd
+- Python **3.11+** with `venv` support
+- `openvt`, `setfont` and `setterm`, and a Unicode console font
+- A touchscreen exposed as `/dev/input/event*` (only if touch is enabled)
 
-- Linux with virtual consoles (`/dev/ttyN`)
-- Python **3.11+**
-- a Unicode-capable Linux console font
-- `openvt` and `setfont`
-- `setterm` for display blank/wake
-- `python3-venv` (or equivalent Python `venv` support) for the supplied installer
-- systemd for the supplied boot-time deployment
-- a touchscreen exposed through `/dev/input/event*` only when touch is enabled
+Optional, per feature:
 
-Optional features add their own external tools:
+| Feature | Needs |
+| --- | --- |
+| SMART health in STORAGE | `smartctl` (smartmontools) |
+| CONTAINERS | Podman or Docker |
+| `systemd` services | `systemctl` |
+| Remote nodes | the OpenSSH client on the TouchRack host |
 
-- `smartctl` for SMART health in **STORAGE**
-- Podman or Docker for **CONTAINERS**
-- `systemctl` for `systemd` entries in **SERVICES**
-
-On Ubuntu 24.04, the reference host dependencies are:
+On Ubuntu 24.04 (the reference host):
 
 ```bash
 sudo apt install python3 python3-venv kbd util-linux console-setup-linux
+sudo apt install smartmontools   # optional
+sudo apt install podman          # optional, or Docker
 ```
 
-Optional monitoring features:
+Python dependencies (`textual`, `psutil`, `evdev`, `PyYAML`) are installed
+automatically. The full matrix is in [`docs/DEPENDENCIES.md`](docs/DEPENDENCIES.md).
+
+## Quick start
 
 ```bash
-sudo apt install smartmontools
-sudo apt install podman        # or install Docker / docker.io
+git clone --branch v5.0.2 --depth 1 \
+  https://github.com/pitill0/touchrack.git
+cd touchrack
+
+cp config.example.yaml config.yaml
+cp services.example.yaml services.yaml
+# edit both files for your setup
+
+sudo ./scripts/install-systemd.sh
+sudo systemctl enable --now homelab-touch-console.service
 ```
 
-Remote nodes require the system OpenSSH client on the TouchRack host. Remote
-SMART monitoring additionally uses the narrowly privileged helper documented
-in [`docs/REMOTE_SMART.md`](docs/REMOTE_SMART.md).
+For a first installation only. For an existing installation, use the
+[update procedure](docs/UPDATING.md). Check the tag and source before running
+code as root. The installer builds a non-editable, root-owned runtime in `/opt/touchrack`,
+copies your `config.yaml` and `services.yaml` to `/etc/touchrack` on the
+first install (later installs never overwrite them) and installs the systemd
+unit. The service takes over `tty1` from the login prompt.
 
-The reference Ubuntu setup uses:
+The installer may need access to a package index or mirror.
+For a remote-node setup, see [Remote nodes](docs/REMOTE_NODES.md).
 
-```text
-/dev/tty1
-/usr/share/consolefonts/Uni3-Terminus32x16.psf.gz
-1024×600 → 64×18 cells
+From then on, edit the configuration in **`/etc/touchrack/`** and restart:
+
+```bash
+sudo systemctl restart homelab-touch-console.service
+systemctl status homelab-touch-console.service
+sudo journalctl -u homelab-touch-console.service -b
 ```
 
-Python runtime dependencies (`textual`, `psutil`, `evdev` on Linux and
-`PyYAML`) are declared in `pyproject.toml` and installed into the TouchRack
-virtual environment.
+To try it once without installing the service, see [Development](#development).
 
-See [`docs/DEPENDENCIES.md`](docs/DEPENDENCIES.md) for the complete dependency
-matrix, including build/development and optional feature dependencies.
+## Configuration and remote nodes
 
-No X11, Wayland or browser is required.
+Edit `/etc/touchrack/config.yaml` and `/etc/touchrack/services.yaml` after
+installation. For a first installation, edit the copied examples before
+running the installer.
 
-## Install
+- [Configuration reference](docs/CONFIGURATION.md): display, touch, storage,
+  environment variables, services and node options.
+- [Remote node provisioning](docs/REMOTE_NODES.md): SSH accounts, host keys
+  and optional privileged helpers.
+- [Two-node configuration](config.multi-node.example.yaml) and
+  [services example](services.multi-node.example.yaml).
 
-Clone the repository and create a virtual environment:
+## Security model
+
+- The service runs as root on `tty1`, because it needs the console, the
+  touchscreen and SMART access, inside a restrictive systemd sandbox (no new
+  privileges, read-only system filesystem where enforced by systemd, no home directories, limited capabilities).
+- Monitoring is read-only by design. It runs fixed commands without a local shell and
+  never offers controls that change the monitored systems.
+- Remote access is SSH-only, with strict host-key checking and no password
+  prompts. Remote accounts should be unprivileged; the optional helpers are
+  allowlisted per command (and per disk for SMART).
+- `/etc/touchrack` can contain SSH private keys: keep it root-only and never
+  attach it to public issues.
+
+## Troubleshooting
+
+See [Troubleshooting](docs/TROUBLESHOOTING.md) for touch detection, coordinates,
+console recovery, remote connectivity and operational logs. The DIAGNOSTICS
+screen is available from the menu.
+
+## Updating and uninstalling
+
+Updates (with backup, health checks and rollback) are covered in
+[`docs/UPDATING.md`](docs/UPDATING.md). For example, from a verified 5.0.2 source tree on a host running 5.0.1:
+
+```bash
+sudo bash scripts/update-systemd.sh 5.0.1 5.0.2
+```
+
+To remove the service and runtime (your configuration in `/etc/touchrack` is
+kept, and restoration of the `tty1` login prompt is attempted):
+
+```bash
+sudo ./scripts/uninstall-systemd.sh
+```
+
+## Development
 
 ```bash
 python3 -m venv .venv
-.venv/bin/pip install -e .
+.venv/bin/pip install -e '.[dev]'
+.venv/bin/pytest
 ```
 
-Create local configuration from the examples:
-
-```bash
-cp config.example.yaml config.yaml
-cp services.example.yaml services.yaml
-```
-
-For a complete local + remote SBC setup instead:
-
-```bash
-cp config.multi-node.example.yaml config.yaml
-cp services.multi-node.example.yaml services.yaml
-```
-
-For a quick manual TTY test:
+To run a development checkout once on the physical console, use a test host
+or a maintenance window. Never run it alongside the production service.
+Stop the production unit if installed, and restore the previous service or
+getty when done:
 
 ```bash
 sudo systemctl stop getty@tty1.service
-
 sudo openvt -c 1 -f -s -- \
   env LANG=C.UTF-8 LC_ALL=C.UTF-8 PYTHONUTF8=1 TERM=linux \
   "$(pwd)/.venv/bin/homelab-console"
 ```
 
-For normal boot-time use, deploy the supplied systemd unit:
+The UI smoke tests run at the physical target size (**64×18**), so layout
+regressions are caught before deployment. `CORE-LOGIC-SHA256.txt` records the
+known-good hashes of the touch, blanking, single-instance and display-worker
+modules.
 
-```bash
-sudo ./scripts/install-systemd.sh
-sudo systemctl restart homelab-touch-console.service
-```
+See [Architecture](docs/ARCHITECTURE.md) for internal structure.
 
-The installer builds a **non-editable, root-owned runtime** in
-`/opt/touchrack`, keeps runtime configuration in `/etc/touchrack`, and
-points systemd at those paths. The source checkout remains a development
-tree and is never executed directly by the root service.
+> **Naming note:** the project is TouchRack, but some technical names predate
+> it: the command is `homelab-console`, the Python package `homelab_console`
+> and the service `homelab-touch-console.service`. The legacy user configuration
+> directory is `~/.config/homelab-console/`.
 
-On the first deployment, an existing local `config.yaml` and
-`services.yaml` are migrated into `/etc/touchrack`. Later deployments do
-not overwrite those files. `scripts/uninstall-systemd.sh` removes the
-runtime and unit but deliberately preserves `/etc/touchrack`.
+## License
 
-To enable the service at boot as well:
-
-```bash
-sudo systemctl enable --now homelab-touch-console.service
-```
-
-Check it with:
-
-```bash
-systemctl status homelab-touch-console.service
-journalctl -u homelab-touch-console.service -b
-```
-
-The versioned service intentionally launches through:
-
-```text
-openvt -c 1 -f -s -w
-```
-
-This is the startup mode validated on the reference physical console.
-
-## Updating
-
-See [Updating TouchRack](docs/UPDATING.md) for verified source selection, backup, update, health checks and rollback.
-
-## Configuration
-
-`config.yaml` is optional. Lookup order is:
-
-1. `HOMELAB_CONFIG`
-2. `./config.yaml`
-3. `~/.config/homelab-console/config.yaml`
-4. built-in defaults
-
-Example:
-
-```yaml
-display:
-  tty: /dev/tty1
-  sleep: 1m
-
-refresh:
-  seconds: 30
-
-touch:
-  enabled: true
-  device: auto
-
-services:
-  file: services.yaml
-```
-
-Supported sleep values are `1m`, `5m`, `15m` and `on`.
-
-`touch.device: auto` discovers the touchscreen automatically; an explicit
-`/dev/input/eventX` path may also be used.
-
-## Remote nodes
-
-Remote Linux SBCs are configured as nodes with an SSH transport. TouchRack uses
-a dedicated unprivileged account, a per-node identity, strict pinned host keys,
-fixed timeouts and the system OpenSSH client:
-
-```yaml
-nodes:
-  - id: touchrack-host
-    title: TouchRack Host
-    transport:
-      type: local
-
-  - id: remote-sbc
-    title: Remote SBC
-    transport:
-      type: ssh
-      host: 192.168.50.20
-      user: touchrack-monitor
-      identity_file: /etc/touchrack/ssh/remote_sbc_ed25519
-      known_hosts_file: /etc/touchrack/ssh/known_hosts
-```
-
-The node selector is explicitly paginated for touch use on the 64×18 console:
-three nodes are shown per page with `PREV` / `NEXT` controls and a page
-indicator. Startup opens the page containing the active node rather than
-assuming the whole fleet can fit on screen.
-
-HOST, STORAGE, CONTAINERS and node-scoped SERVICES reuse the same node runtime
-and transport. Remote HOST collection is agentless and reads portable Linux
-interfaces such as `/proc`, `/sys`, `df` and `ip`. Remote SERVICES supports
-both `systemd` and native CRUX `/etc/rc.d/<service> status` providers, while
-CONTAINERS prefers Podman and falls back to Docker.
-
-Connectivity is tracked independently per node and shown as `UP`, `DOWN` or
-`--`. HOST, STORAGE and CONTAINERS retain their last successful snapshot after
-a transport failure and mark it explicitly as `STALE`, preserving the original
-collection time so its age continues to increase. A shared SSH circuit breaker
-prevents each capability from repeatedly opening its own connection while a
-node is unavailable and permits a single recovery probe after cooldown.
-
-When TouchRack blanks the physical display, scheduled collection is paused as
-well: no periodic SSH sessions are opened, missed intervals are not replayed,
-and waking the console triggers one immediate refresh for the active node
-before the normal interval resumes.
-
-See [`docs/REMOTE_NODES.md`](docs/REMOTE_NODES.md) for the complete secure
-provisioning procedure, capability matrix, CRUX examples and failure semantics.
-Root-owned Podman or Docker workloads can be monitored through the opt-in,
-fixed-command helper described in
-[`docs/REMOTE_CONTAINERS.md`](docs/REMOTE_CONTAINERS.md), without granting
-Docker-group membership or general container-engine access.
-The two-node tested example lives in
-[`config.multi-node.example.yaml`](config.multi-node.example.yaml).
-
-## Services
-
-`SERVICES` is a curated dashboard rather than another inventory. Define the
-things that matter in `services.yaml`:
-
-```yaml
-services:
-  - id: dashboard
-    title: Dashboard
-    provider: container
-    target: dashboard
-    metric: memory
-    pinned: true
-    priority: 10
-
-  - id: web
-    title: Web
-    provider: http
-    target: http://127.0.0.1:8080/health
-    expect: 200
-    timeout: 2
-    pinned: true
-    priority: 20
-```
-
-Available providers:
-
-| Provider | Check |
-| --- | --- |
-| `container` | Podman/Docker state and optional CPU/memory metric |
-| `crux` | CRUX `/etc/rc.d/<target> status` over the node transport |
-| `systemd` | `systemctl is-active` |
-| `http` | HTTP status |
-| `tcp` | TCP connection to `host:port` |
-
-Every provider is normalized to the same UI states:
-`OK`, `IDLE`, `WARN`, `ERROR`, `UNKNOWN`.
-
-Provider failures do not bring down the dashboard; they are represented as
-service state instead.
-
-## Architecture
-
-```mermaid
-flowchart LR
-    SYS["systemd + openvt<br/>Linux TTY"] --> APP["TouchRack<br/>Textual app"]
-    CFG["config.yaml<br/>services.yaml"] --> APP
-
-    TOUCH["Touchscreen<br/>evdev"] --> TR["TouchReader"]
-    TR --> APP
-
-    APP --> UI["Screens<br/>Host · Services · Storage · Containers · Diagnostics"]
-
-    APP --> NR["NodeRegistry"]
-    NR --> RUN["NodeRuntime"]
-    RUN --> TRANS["local / SSH<br/>CommandRunner"]
-    RUN --> HOST["HostProvider"]
-    RUN --> STORE["StorageProvider"]
-    RUN --> SMART["DiskHealthProvider"]
-    RUN --> CONT["ContainersProvider"]
-    RUN --> SM["ServicesManager"]
-
-    HOST --> LINUX["Linux / psutil"]
-    STORE --> LINUX
-    SMART --> SCT["smartctl (optional)"]
-    CONT --> ENGINE["Podman / Docker"]
-
-    SM --> CP["container"]
-    SM --> SP["systemd"]
-    SM --> CR["CRUX rc.d"]
-    SM --> HP["HTTP"]
-    SM --> TP["TCP"]
-
-    CP --> ENGINE
-
-    APP --> BLANK["Screen blank / wake guard"]
-    BLANK --> VC["setterm<br/>virtual console"]
-```
-
-The key boundary is simple: **screens consume models/state; providers know how
-to obtain it**. UI code does not need to know whether a service came from
-systemd, a container, HTTP or TCP.
-
-The project is intentionally **read-only by default**. Monitoring failures
-should degrade to `UNKNOWN`/`ERROR`, not crash the interface.
-
-## Project layout
-
-```text
-src/homelab_console/  # internal Python package
-├── app.py               application coordination and navigation
-├── config.py            application configuration
-├── models.py            host/container state models
-├── providers/           host, storage, SMART and container providers
-├── nodes/               node identity, registry, runtime and composition
-├── transports/          local/SSH command runners and circuit breaker
-├── screens/             Host, Services, Storage and Containers UI
-├── services.py          service registry/providers/normalization
-├── touch.py             direct evdev touchscreen input
-├── screen_blank.py      Linux VC sleep/wake helpers
-├── single_instance.py   single-instance lock
-├── button_actions.py    pure button-routing classification
-├── refresh_policy.py    pure refresh interval policy
-├── runtime_diagnostics.py  diagnostics formatting
-└── console.tcss         Textual stylesheet
-```
-
-## Development
-
-Install development dependencies:
-
-```bash
-.venv/bin/pip install -e '.[dev]'
-```
-
-Run the suite:
-
-```bash
-.venv/bin/pytest
-```
-
-The UI smoke tests use Textual's test driver at the physical target size
-(**64×18**) so stylesheet/parser regressions are caught before deployment.
-
-`CORE-LOGIC-SHA256.txt` records the known-good hashes of the sensitive touch,
-blanking and single-instance modules.
-
-## Local files
-
-These are intentionally not versioned:
-
-```text
-config.yaml
-services.yaml
-.venv/
-```
-
-Start from `config.example.yaml` and `services.example.yaml` instead.
+[MIT](LICENSE)
