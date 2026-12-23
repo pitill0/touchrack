@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import os
+import re
+from enum import Enum
 import shutil
 import subprocess
 from dataclasses import dataclass
@@ -66,3 +68,36 @@ def force_screen_blank(*, tty_path: str = "/dev/tty1") -> None:
 def wake_screen(*, tty_path: str = "/dev/tty1") -> None:
     """Wake a blanked Linux virtual console without changing its timeout."""
     _run_setterm_blank("poke", tty_path=tty_path)
+
+
+class ConsoleState(Enum):
+    ACTIVE = "active"
+    BLANKED = "blanked"
+    INACTIVE = "inactive_vt"
+    UNKNOWN = "unknown"
+
+
+def query_console_state(*, tty_path: str = "/dev/tty1") -> ConsoleState:
+    """Read Linux VC state, not the panel's physical backlight state."""
+    match = re.fullmatch(r"/dev/tty([1-9][0-9]*)", tty_path)
+    if match is None:
+        return ConsoleState.UNKNOWN
+    number = int(match.group(1))
+    try:
+        import fcntl
+        fd = os.open(tty_path, os.O_RDONLY | os.O_NOCTTY | os.O_CLOEXEC)
+        try:
+            foreground = fcntl.ioctl(fd, 0x541C, bytearray([12]), True)
+            blanked = fcntl.ioctl(fd, 0x541C, bytearray([15]), True)
+            foreground_after = fcntl.ioctl(fd, 0x541C, bytearray([12]), True)
+        finally:
+            os.close(fd)
+    except (ImportError, OSError):
+        return ConsoleState.UNKNOWN
+    if foreground != number - 1 or foreground_after != foreground:
+        return ConsoleState.INACTIVE
+    if blanked == 0:
+        return ConsoleState.ACTIVE
+    if blanked == number:
+        return ConsoleState.BLANKED
+    return ConsoleState.UNKNOWN

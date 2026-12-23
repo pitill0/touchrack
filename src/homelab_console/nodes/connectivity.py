@@ -4,6 +4,8 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Literal
 
+from homelab_console.operational_log import event
+
 
 ConnectionStatus = Literal["unknown", "online", "offline"]
 
@@ -33,5 +35,8 @@ class NodeConnectivityRegistry:
             checked_at=datetime.now(timezone.utc),
             error=error,
         )
+        previous = self._states[node_id].status
         self._states[node_id] = state
+        if previous != state.status:
+            event(f"node.connectivity node={node_id!r} previous={previous} current={state.status}", level="warning" if state.status == "offline" else "info", throttle=30)
         return state

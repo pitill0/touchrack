@@ -9,7 +9,7 @@ Wayland, browser or desktop environment required.
 The application is built with [Textual](https://textual.textualize.io/) and
 reads the touchscreen directly through Linux `evdev`.
 
-> Current release: **v5.0.1**. Read-only by design.
+> Current release: **v5.0.2**. Read-only by design.
 
 <p align="center">
   <img
@@ -174,6 +174,10 @@ openvt -c 1 -f -s -w
 ```
 
 This is the startup mode validated on the reference physical console.
+
+## Updating
+
+See [Updating TouchRack](docs/UPDATING.md) for verified source selection, backup, update, health checks and rollback.
 
 ## Configuration
 
