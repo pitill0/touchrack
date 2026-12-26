@@ -28,6 +28,8 @@ or desktop environment.
 See touch-to-wake, touchscreen navigation and multi-node
 Linux monitoring on real hardware.
 
+https://github.com/user-attachments/assets/e188abe3-5338-45d9-83cc-da342f036f03
+
 ## Features
 
 Host · Services · Storage · Containers · Diagnostics
