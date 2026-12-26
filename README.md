@@ -23,6 +23,11 @@ or desktop environment.
   />
 </p>
 
+## TouchRack in action
+
+See touch-to-wake, touchscreen navigation and multi-node
+Linux monitoring on real hardware.
+
 ## Features
 
 Host · Services · Storage · Containers · Diagnostics
