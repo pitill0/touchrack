@@ -77,6 +77,7 @@ from homelab_console.display_worker import DisplayWorker
 from homelab_console.screen_blank import (
     ConsoleState,
     query_console_state,
+    query_drm_console_active,
     SCREEN_BLANK_OPTIONS,
     apply_screen_blank,
     force_screen_blank,
@@ -167,6 +168,7 @@ class HomelabConsole(App[None]):
         self._discard_next_tap = False
         self._display_blanked = False
         self._display_retry_at = float("-inf")
+        self._drm_check_at = float("-inf")
         self._console_state_unknown = False
         self._display_config_pending = False
         self._display_config_retry_at = float("-inf")
@@ -700,6 +702,27 @@ class HomelabConsole(App[None]):
                 self._console_state_unknown = unknown
             if state is ConsoleState.BLANKED:
                 self._display_blanked = True
+                if (current - self._last_touch_activity >= timeout_seconds
+                        and current >= self._drm_check_at):
+                    # Optional debugfs read; never open a DRM character device.
+                    self._drm_check_at = current + 10
+                    if (query_drm_console_active() is True
+                            and query_console_state(tty_path=self.screen_tty) is ConsoleState.BLANKED):
+                        operational_event("display.drm_mismatch expected=blanked actual=active",
+                                          level="warning", throttle=60)
+                        self._drm_check_at = current + 30
+                        try:
+                            wake_screen(tty_path=self.screen_tty)
+                            force_screen_blank(tty_path=self.screen_tty)
+                            if (query_console_state(tty_path=self.screen_tty) is ConsoleState.BLANKED
+                                    and query_drm_console_active() is False):
+                                operational_event("display.blanked reason=drm_recovery")
+                                self._drm_check_at = current + 10
+                            else:
+                                operational_event("display.drm_recovery_unverified", level="warning", throttle=60)
+                        except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+                            operational_event(f"display.drm_recovery_failed {error_context(exc)}",
+                                              level="error", throttle=60)
                 return
             external_wake = self._display_blanked and state is ConsoleState.ACTIVE
             if external_wake:
