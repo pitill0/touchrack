@@ -133,16 +133,19 @@ def _drm_console_active(text: str) -> bool | None:
     return crtcs[next(iter(fbcon))]
 
 
-def query_drm_console_active(*, root: Path = Path("/sys/kernel/debug/dri")) -> bool | None:
+def query_drm_console_active(*, root: Path = Path("/sys/kernel/debug/dri"),
+                             card_root: Path = Path("/sys/class/drm")) -> bool | None:
     """Read atomic state without opening DRM devices or changing privileges.
 
     Only handle unambiguous single-card fbcon scanout. Debugfs is optional.
     """
     try:
-        paths = [p / "state" for p in root.iterdir() if p.name.isdecimal()]
-        if len(paths) != 1:
+        # Match primary DRM cards via sysfs, not arbitrary debugfs minors.
+        cards = [p for p in card_root.iterdir() if re.fullmatch(r"card[0-9]+", p.name)]
+        if len(cards) != 1:
             return None
-        with paths[0].open(encoding="utf-8", errors="replace") as stream:
+        path = root / cards[0].name[4:] / "state"
+        with path.open(encoding="utf-8", errors="replace") as stream:
             text = stream.read(1024 * 1024 + 1)
         if len(text) > 1024 * 1024:
             return None

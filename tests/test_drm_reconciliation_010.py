@@ -23,24 +23,31 @@ connector[122]: HDMI-A-3
 
 @pytest.mark.parametrize('active', [0, 1])
 def test_read_state(tmp_path, active):
+    cards = tmp_path / 'sysfs'
+    cards.mkdir()
+    (cards / 'card7').mkdir()
+    (tmp_path / '128').mkdir()
     card = tmp_path / '7'
     card.mkdir()
     (card / 'state').write_text(state(active))
-    assert query_drm_console_active(root=tmp_path) is bool(active)
+    assert query_drm_console_active(root=tmp_path, card_root=cards) is bool(active)
 
 
 def test_unknown(tmp_path):
-    assert query_drm_console_active(root=tmp_path) is None
+    cards = tmp_path / 'sysfs'
+    cards.mkdir()
+    assert query_drm_console_active(root=tmp_path, card_root=cards) is None
     card = tmp_path / '7'
     card.mkdir()
-    assert query_drm_console_active(root=tmp_path) is None
+    (cards / 'card7').mkdir()
+    assert query_drm_console_active(root=tmp_path, card_root=cards) is None
     (card / 'state').write_text(state(1).replace('[fbcon]', '[other]'))
-    assert query_drm_console_active(root=tmp_path) is None
+    assert query_drm_console_active(root=tmp_path, card_root=cards) is None
     (card / 'state').write_text(state(1).replace('active=0\nconnector', 'active=1\nconnector'))
-    assert query_drm_console_active(root=tmp_path) is None
+    assert query_drm_console_active(root=tmp_path, card_root=cards) is None
     (card / 'state').write_text(state(1))
-    (tmp_path / '8').mkdir()
-    assert query_drm_console_active(root=tmp_path) is None
+    (cards / 'card8').mkdir()
+    assert query_drm_console_active(root=tmp_path, card_root=cards) is None
 
 
 @pytest.mark.parametrize('drm', [False, None])
