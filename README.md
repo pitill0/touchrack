@@ -12,7 +12,7 @@ containers, for the local machine and for remote SBCs over SSH. It runs
 with [Textual](https://textual.textualize.io/) directly on a Linux virtual console (`/dev/tty1`) — no X11, Wayland, browser
 or desktop environment.
 
-> Current release: **v5.0.3rc2**. (Unpublished hardware-validation candidate; latest published release: v5.0.2.) Monitoring only by design: no controls that
+> Current release: **v5.0.3**. Monitoring only by design: no controls that
 > start, stop or reconfigure monitored systems.
 
 <p align="center">
@@ -87,7 +87,7 @@ automatically. The full matrix is in [`docs/DEPENDENCIES.md`](docs/DEPENDENCIES.
 ## Quick start
 
 ```bash
-git clone --branch v5.0.2 --depth 1 \
+git clone --branch v5.0.3 --depth 1 \
   https://github.com/pitill0/touchrack.git
 cd touchrack
 
