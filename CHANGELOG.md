@@ -2,6 +2,16 @@
 
 All notable changes to TouchRack are documented here.
 
+## [5.0.3] - 2026-12-31
+
+### Fixed
+- Recover from DRM scanout reactivation while the Linux virtual console remains logically blanked, using a serialized poke-and-blank recovery.
+- Discover a single primary DRM card through sysfs and inspect its fbcon atomic state without opening DRM character devices.
+
+### Compatibility and validation
+- DRM recovery is best-effort: unavailable or ambiguous debugfs state retains the existing VT-only behavior. No additional dependencies or systemd privileges are required.
+- On the reference Intel i915 host (Linux 6.8.0-137-generic), opening and closing the DRM card reproduced the stuck-on display on 5.0.2. RC2 recovered automatically after the same reproducer, with VT blanking and inactive scanout verified. The original overnight triggering process is not identified.
+
 ## [5.0.2] - 2026-12-23
 
 ### Fixed

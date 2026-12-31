@@ -95,3 +95,14 @@ mitigation, not exclusive ownership of kernel console output. TouchRack
 does not change global kernel printk or systemd logging policy. If the
 problem persists, inspect `journalctl -k -b` and `journalctl -t touchrack -b`
 locally and redact sensitive information before sharing diagnostics.
+
+## DRM scanout recovery
+
+On supported single-card DRM/fbcon systems, TouchRack 5.0.3 optionally reads
+DRM atomic state from debugfs while the virtual console is blanked and idle.
+If scanout is unexpectedly active, the display worker attempts a wake followed
+by immediate blanking and verifies the result. Attempts are rate-limited.
+If debugfs is unavailable, the card or framebuffer ownership is ambiguous,
+or the state cannot be parsed, the existing VT-only policy remains in effect.
+No DRM character device is opened by this detector. Do not mount debugfs or
+relax service security solely to enable this optional mitigation.

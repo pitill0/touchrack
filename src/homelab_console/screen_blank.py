@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import re
 from enum import Enum
+from pathlib import Path
 import shutil
 import subprocess
 from dataclasses import dataclass
@@ -101,3 +102,53 @@ def query_console_state(*, tty_path: str = "/dev/tty1") -> ConsoleState:
     if blanked == number:
         return ConsoleState.BLANKED
     return ConsoleState.UNKNOWN
+
+
+def _drm_console_active(text: str) -> bool | None:
+    """Recognize a single fbcon scanout; ambiguous ownership is unknown."""
+    sections = re.split(r"(?m)^(?=(?:plane|crtc|connector)\[\d+\]:)", text)
+    fbcon = set()
+    crtcs = {}
+    for section in sections:
+        lines = section.splitlines()
+        if not lines:
+            continue
+        header = lines[0]
+        if header.startswith("plane["):
+            if not re.search(r"(?m)^\s*allocated by = \[fbcon\]\s*$", section):
+                continue
+            match = re.search(r"(?m)^\s*crtc=([^\n]+)$", section)
+            if match and match[1].strip() != "(null)":
+                fbcon.add(match[1].strip())
+        elif header.startswith("crtc["):
+            name = header.split(":", 1)[1].strip()
+            active = re.findall(r"(?m)^\s*active=([01])\s*$", section)
+            if len(active) != 1 or name in crtcs:
+                return None
+            crtcs[name] = active[0] == "1"
+    if len(fbcon) != 1 or not fbcon <= crtcs.keys():
+        return None
+    if any(active for name, active in crtcs.items() if name not in fbcon):
+        return None
+    return crtcs[next(iter(fbcon))]
+
+
+def query_drm_console_active(*, root: Path = Path("/sys/kernel/debug/dri"),
+                             card_root: Path = Path("/sys/class/drm")) -> bool | None:
+    """Read atomic state without opening DRM devices or changing privileges.
+
+    Only handle unambiguous single-card fbcon scanout. Debugfs is optional.
+    """
+    try:
+        # Match primary DRM cards via sysfs, not arbitrary debugfs minors.
+        cards = [p for p in card_root.iterdir() if re.fullmatch(r"card[0-9]+", p.name)]
+        if len(cards) != 1:
+            return None
+        path = root / cards[0].name[4:] / "state"
+        with path.open(encoding="utf-8", errors="replace") as stream:
+            text = stream.read(1024 * 1024 + 1)
+        if len(text) > 1024 * 1024:
+            return None
+        return _drm_console_active(text)
+    except OSError:
+        return None
